@@ -1,0 +1,107 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  password     String
+  usedStorage  Int      @default(0) // Bytes cinsinden, maksimum 20MB
+  storageQuota Int      @default(20971520) // 20 MB (20 * 1024 * 1024 bytes)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  folders        Folder[]
+  files          File[]
+  sharesCreated  Share[]       @relation("OwnerShares")
+  sharesReceived Share[]       @relation("ReceivedShares")
+  starredItems   StarredItem[]
+
+  @@map("users")
+}
+
+model Folder {
+  id        String    @id @default(cuid())
+  name      String
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parentId  String?
+  parent    Folder?   @relation("SubFolders", fields: [parentId], references: [id], onDelete: Cascade)
+  subfolders Folder[] @relation("SubFolders")
+  files     File[]
+  color     String?   @default("blue")
+  isTrash   Boolean   @default(false)
+  deletedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  shares       Share[]
+  starredItems StarredItem[]
+
+  @@map("folders")
+}
+
+model File {
+  id              String    @id @default(cuid())
+  name            String
+  originalName    String
+  mimeType        String
+  size            Int
+  storagePath     String
+  storageProvider String    @default("supabase")
+  contentBase64   String?   @db.Text
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  folderId        String?
+  folder          Folder?   @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  isTrash         Boolean   @default(false)
+  deletedAt       DateTime?
+  publicShareToken String?  @unique
+  isPublicShared  Boolean   @default(false)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  shares       Share[]
+  starredItems StarredItem[]
+
+  @@map("files")
+}
+
+model Share {
+  id           String   @id @default(cuid())
+  ownerId      String
+  owner        User     @relation("OwnerShares", fields: [ownerId], references: [id], onDelete: Cascade)
+  targetEmail  String
+  targetUserId String?
+  targetUser   User?    @relation("ReceivedShares", fields: [targetUserId], references: [id], onDelete: Cascade)
+  role         String   @default("VIEWER") // VIEWER veya EDITOR
+  fileId       String?
+  file         File?    @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  folderId     String?
+  folder       Folder?  @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("shares")
+}
+
+model StarredItem {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fileId    String?
+  file      File?    @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  folderId  String?
+  folder    Folder?  @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, fileId])
+  @@unique([userId, folderId])
+  @@map("starred_items")
+}
