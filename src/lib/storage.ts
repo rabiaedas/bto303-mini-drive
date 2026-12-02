@@ -3,9 +3,17 @@
  * Özel (private) depolama alanı ve yetkilendirilmiş akış desteği
  */
 
-const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
-const BUCKET = process.env.SUPABASE_STORAGE_BUCKET || 'mini-drive';
+function getStorageConfig() {
+  return {
+    supabaseUrl: process.env.SUPABASE_URL,
+    supabaseKey: process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY,
+    bucket: process.env.SUPABASE_STORAGE_BUCKET || 'mini-drive',
+  };
+}
+
+function encodeStoragePath(storagePath: string): string {
+  return storagePath.split('/').map(encodeURIComponent).join('/');
+}
 
 export interface UploadResult {
   storagePath: string;
@@ -23,13 +31,15 @@ export async function uploadToStorage(
   buffer: Buffer,
   mimeType: string
 ): Promise<UploadResult> {
-  if (SUPABASE_URL && SUPABASE_KEY) {
+  const { supabaseUrl, supabaseKey, bucket } = getStorageConfig();
+
+  if (supabaseUrl && supabaseKey) {
     try {
-      const uploadUrl = `${SUPABASE_URL}/storage/v1/object/${BUCKET}/${encodeURIComponent(storagePath)}`;
+      const uploadUrl = `${supabaseUrl}/storage/v1/object/${bucket}/${encodeStoragePath(storagePath)}`;
       const res = await fetch(uploadUrl, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${SUPABASE_KEY}`,
+          Authorization: `Bearer ${supabaseKey}`,
           'Content-Type': mimeType,
           'x-upsert': 'true',
         },
@@ -64,13 +74,15 @@ export async function deleteFromStorage(
   storagePath: string,
   provider: string
 ): Promise<boolean> {
-  if (provider === 'supabase' && SUPABASE_URL && SUPABASE_KEY) {
+  const { supabaseUrl, supabaseKey, bucket } = getStorageConfig();
+
+  if (provider === 'supabase' && supabaseUrl && supabaseKey) {
     try {
-      const deleteUrl = `${SUPABASE_URL}/storage/v1/object/${BUCKET}`;
+      const deleteUrl = `${supabaseUrl}/storage/v1/object/${bucket}`;
       const res = await fetch(deleteUrl, {
         method: 'DELETE',
         headers: {
-          Authorization: `Bearer ${SUPABASE_KEY}`,
+          Authorization: `Bearer ${supabaseKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ prefixes: [storagePath] }),
@@ -92,12 +104,14 @@ export async function getFileBuffer(
   provider: string,
   fallbackBase64?: string | null
 ): Promise<Buffer | null> {
-  if (provider === 'supabase' && SUPABASE_URL && SUPABASE_KEY) {
+  const { supabaseUrl, supabaseKey, bucket } = getStorageConfig();
+
+  if (provider === 'supabase' && supabaseUrl && supabaseKey) {
     try {
-      const getUrl = `${SUPABASE_URL}/storage/v1/object/authenticated/${BUCKET}/${encodeURIComponent(storagePath)}`;
+      const getUrl = `${supabaseUrl}/storage/v1/object/authenticated/${bucket}/${encodeStoragePath(storagePath)}`;
       const res = await fetch(getUrl, {
         headers: {
-          Authorization: `Bearer ${SUPABASE_KEY}`,
+          Authorization: `Bearer ${supabaseKey}`,
         },
       });
       if (res.ok) {

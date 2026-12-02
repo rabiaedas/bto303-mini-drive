@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-// .env.local veya .env dosyasını yükle
+// .env.local veya .env dosyasını yükle (yalnızca tanımlı değilse)
 ['.env.local', '.env'].forEach((file) => {
   const envPath = path.resolve(process.cwd(), file);
   if (fs.existsSync(envPath)) {
@@ -11,18 +11,40 @@ const path = require('path');
         const trimmed = line.trim();
         if (trimmed && !trimmed.startsWith('#')) {
           const [k, ...v] = trimmed.split('=');
-          if (k && v.length) {
-            process.env[k.trim()] = v.join('=').trim().replace(/^["']|["']$/g, '');
+          const key = k ? k.trim() : '';
+          if (key && v.length && !process.env[key]) {
+            process.env[key] = v.join('=').trim().replace(/^["']|["']$/g, '');
           }
         }
       });
   }
 });
 
+// Supabase Transaction Pooler (6543) için pgbouncer=true ve sslmode=require ekle
+function resolveDbUrl(url) {
+  if (!url) return url;
+  if (url.startsWith('postgres://') || url.startsWith('postgresql://')) {
+    const params = [];
+    if (url.includes(':6543/') && !url.includes('pgbouncer=true')) {
+      params.push('pgbouncer=true');
+    }
+    if (!url.includes('sslmode=')) {
+      params.push('sslmode=require');
+    }
+    if (params.length > 0) {
+      url += (url.includes('?') ? '&' : '?') + params.join('&');
+    }
+  }
+  return url;
+}
+
 const { PrismaClient } = require('@prisma/client');
 const bcrypt = require('bcryptjs');
 
-const prisma = new PrismaClient();
+const resolvedUrl = resolveDbUrl(process.env.DATABASE_URL);
+const prisma = new PrismaClient(
+  resolvedUrl ? { datasources: { db: { url: resolvedUrl } } } : undefined
+);
 
 // Geçerli test dosyası içerikleri (Magic bytes doğrulaması için)
 const VALID_PDF_BASE64 = Buffer.from(
@@ -39,209 +61,234 @@ const VALID_WEBP_BASE64 = 'UklGRkAAAABXRUJQVlA4IDQAAADwAQCdASoBAAEAAQAcJaACdLoAA
 const VALID_JPG_BASE64 = '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
 
 async function main() {
-  console.log('🌱 Veritabanı tohumlama (seeding) başlatılıyor...');
+  const forceReset = process.argv.includes('--force');
+
+  // Yerel SQLite üzerinde postgresql client ile yanlışlıkla çalışmasını önle
+  if (resolvedUrl && resolvedUrl.startsWith('file:') && !forceReset) {
+    console.log('ℹ️ Yerel SQLite DATABASE_URL tespit edildi, seed atlanıyor.');
+    return;
+  }
+
+  console.log('🌱 Veritabanı tohumlama (idempotent seed) başlatılıyor...');
+
+  if (forceReset) {
+    console.log('⚠️ --force bayrağı ile tüm veriler sıfırlanıyor...');
+    await prisma.starredItem.deleteMany().catch(() => {});
+    await prisma.share.deleteMany().catch(() => {});
+    await prisma.file.deleteMany().catch(() => {});
+    await prisma.folder.deleteMany().catch(() => {});
+    await prisma.user.deleteMany().catch(() => {});
+  }
+
+  const existingA = await prisma.user.findUnique({ where: { email: 'a@demo.com' } });
+  const existingB = await prisma.user.findUnique({ where: { email: 'b@demo.com' } });
+
+  if (existingA && existingB) {
+    console.log('✅ Demo hesaplar (a@demo.com ve b@demo.com) zaten mevcut. Mevcut veriler korundu.');
+    return;
+  }
 
   const passwordHash = await bcrypt.hash('Demo1234', 10);
 
-  // Kullanıcıları temizle ve oluştur (Cascade sayesinde tüm klasör ve dosyalar da silinir)
-  await prisma.starredItem.deleteMany().catch(() => {});
-  await prisma.share.deleteMany().catch(() => {});
-  await prisma.file.deleteMany().catch(() => {});
-  await prisma.folder.deleteMany().catch(() => {});
-  await prisma.user.deleteMany().catch(() => {});
-
   // 1. Demo Hesap A
-  const userA = await prisma.user.create({
-    data: {
-      name: 'Demo Kullanıcı A',
-      email: 'a@demo.com',
-      password: passwordHash,
-      usedStorage: 0,
-      storageQuota: 20 * 1024 * 1024, // 20 MB
-    },
-  });
+  const userA =
+    existingA ||
+    (await prisma.user.create({
+      data: {
+        name: 'Demo Kullanıcı A',
+        email: 'a@demo.com',
+        password: passwordHash,
+        usedStorage: 0,
+        storageQuota: 20 * 1024 * 1024, // 20 MB
+      },
+    }));
 
   // 2. Demo Hesap B
-  const userB = await prisma.user.create({
-    data: {
-      name: 'Demo Kullanıcı B',
-      email: 'b@demo.com',
-      password: passwordHash,
-      usedStorage: 0,
-      storageQuota: 20 * 1024 * 1024, // 20 MB
-    },
-  });
+  const userB =
+    existingB ||
+    (await prisma.user.create({
+      data: {
+        name: 'Demo Kullanıcı B',
+        email: 'b@demo.com',
+        password: passwordHash,
+        usedStorage: 0,
+        storageQuota: 20 * 1024 * 1024, // 20 MB
+      },
+    }));
 
-  console.log(`✅ Demo hesaplar oluşturuldu: ${userA.email} ve ${userB.email}`);
+  console.log(`✅ Demo hesaplar hazır: ${userA.email} ve ${userB.email}`);
 
-  // --- A HESABI İÇERİĞİ ---
-  // Kök Klasör 1: Ders Notları
-  const folderDers = await prisma.folder.create({
-    data: {
-      name: 'Ders Notları',
-      userId: userA.id,
-      color: 'blue',
-    },
-  });
-
-  // Alt Klasör 1: Ara Sınav Hazırlık (İç içe 2. seviye)
-  const folderSinav = await prisma.folder.create({
-    data: {
-      name: 'Ara Sınav Hazırlık',
-      userId: userA.id,
-      parentId: folderDers.id,
-      color: 'indigo',
-    },
-  });
-
-  // Alt Klasör 2: Örnek Çözümler (İç içe 3. seviye)
-  const folderCozum = await prisma.folder.create({
-    data: {
-      name: 'Örnek Çözümler',
-      userId: userA.id,
-      parentId: folderSinav.id,
-      color: 'emerald',
-    },
-  });
-
-  // Kök Klasör 2: B ile Paylaşılan Projeler
-  const folderOrtak = await prisma.folder.create({
-    data: {
-      name: 'Ortak Proje Klasörü',
-      userId: userA.id,
-      color: 'amber',
-    },
-  });
-
-  // Dosyalar
   const pdfBytes = Buffer.from(VALID_PDF_BASE64, 'base64');
   const pngBytes = Buffer.from(VALID_PNG_BASE64, 'base64');
   const webpBytes = Buffer.from(VALID_WEBP_BASE64, 'base64');
   const jpgBytes = Buffer.from(VALID_JPG_BASE64, 'base64');
 
-  // Dosya 1: Ders Notları altında
-  const f1 = await prisma.file.create({
-    data: {
-      name: 'bto303_ders_izlencesi.pdf',
-      originalName: 'bto303_ders_izlencesi.pdf',
-      mimeType: 'application/pdf',
-      size: pdfBytes.length,
-      storagePath: `files/${userA.id}/bto303_ders_izlencesi.pdf`,
-      contentBase64: VALID_PDF_BASE64,
-      userId: userA.id,
-      folderId: folderDers.id,
-    },
-  });
+  // --- A HESABI İÇERİĞİ (Yalnızca klasörü yoksa oluştur) ---
+  const existingAFolders = await prisma.folder.count({ where: { userId: userA.id } });
+  if (existingAFolders === 0) {
+    const folderDers = await prisma.folder.create({
+      data: {
+        name: 'Ders Notları',
+        userId: userA.id,
+        color: 'blue',
+      },
+    });
 
-  // Dosya 2: Ara Sınav Hazırlık altında
-  const f2 = await prisma.file.create({
-    data: {
-      name: 'sinav_plani.png',
-      originalName: 'sinav_plani.png',
-      mimeType: 'image/png',
-      size: pngBytes.length,
-      storagePath: `files/${userA.id}/sinav_plani.png`,
-      contentBase64: VALID_PNG_BASE64,
-      userId: userA.id,
-      folderId: folderSinav.id,
-    },
-  });
+    const folderSinav = await prisma.folder.create({
+      data: {
+        name: 'Ara Sınav Hazırlık',
+        userId: userA.id,
+        parentId: folderDers.id,
+        color: 'indigo',
+      },
+    });
 
-  // Dosya 3: Örnek Çözümler altında
-  const f3 = await prisma.file.create({
-    data: {
-      name: 'final_sorulari_2026.pdf',
-      originalName: 'final_sorulari_2026.pdf',
-      mimeType: 'application/pdf',
-      size: pdfBytes.length,
-      storagePath: `files/${userA.id}/final_sorulari_2026.pdf`,
-      contentBase64: VALID_PDF_BASE64,
-      userId: userA.id,
-      folderId: folderCozum.id,
-    },
-  });
+    const folderCozum = await prisma.folder.create({
+      data: {
+        name: 'Örnek Çözümler',
+        userId: userA.id,
+        parentId: folderSinav.id,
+        color: 'emerald',
+      },
+    });
 
-  // Dosya 4: Ortak Proje Klasörü altında (B ile paylaşılan)
-  const f4 = await prisma.file.create({
-    data: {
-      name: 'proje_mimarisi.webp',
-      originalName: 'proje_mimarisi.webp',
-      mimeType: 'image/webp',
-      size: webpBytes.length,
-      storagePath: `files/${userA.id}/proje_mimarisi.webp`,
-      contentBase64: VALID_WEBP_BASE64,
-      userId: userA.id,
-      folderId: folderOrtak.id,
-    },
-  });
+    const folderOrtak = await prisma.folder.create({
+      data: {
+        name: 'Ortak Proje Klasörü',
+        userId: userA.id,
+        color: 'amber',
+      },
+    });
 
-  // Dosya 5: Çöpte olan dosya
-  const fTrash = await prisma.file.create({
-    data: {
-      name: 'eski_taslak_kopya.jpg',
-      originalName: 'eski_taslak_kopya.jpg',
-      mimeType: 'image/jpeg',
-      size: jpgBytes.length,
-      storagePath: `files/${userA.id}/eski_taslak_kopya.jpg`,
-      contentBase64: VALID_JPG_BASE64,
-      userId: userA.id,
-      isTrash: true,
-      deletedAt: new Date(),
-    },
-  });
+    await prisma.file.create({
+      data: {
+        name: 'bto303_ders_izlencesi.pdf',
+        originalName: 'bto303_ders_izlencesi.pdf',
+        mimeType: 'application/pdf',
+        size: pdfBytes.length,
+        storagePath: `files/${userA.id}/bto303_ders_izlencesi.pdf`,
+        storageProvider: 'database',
+        contentBase64: VALID_PDF_BASE64,
+        userId: userA.id,
+        folderId: folderDers.id,
+      },
+    });
 
-  // A kullanıcısının kullanılan kotasını güncelle
-  const totalSizeA = pdfBytes.length * 2 + pngBytes.length + webpBytes.length + jpgBytes.length;
-  await prisma.user.update({
-    where: { id: userA.id },
-    data: { usedStorage: totalSizeA },
-  });
+    await prisma.file.create({
+      data: {
+        name: 'sinav_plani.png',
+        originalName: 'sinav_plani.png',
+        mimeType: 'image/png',
+        size: pngBytes.length,
+        storagePath: `files/${userA.id}/sinav_plani.png`,
+        storageProvider: 'database',
+        contentBase64: VALID_PNG_BASE64,
+        userId: userA.id,
+        folderId: folderSinav.id,
+      },
+    });
 
-  // B ile Ortak Proje Klasörünü Paylaş (EDITOR rolü)
-  await prisma.share.create({
-    data: {
-      ownerId: userA.id,
-      targetEmail: userB.email,
-      targetUserId: userB.id,
-      role: 'EDITOR',
-      folderId: folderOrtak.id,
-    },
-  });
+    await prisma.file.create({
+      data: {
+        name: 'final_sorulari_2026.pdf',
+        originalName: 'final_sorulari_2026.pdf',
+        mimeType: 'application/pdf',
+        size: pdfBytes.length,
+        storagePath: `files/${userA.id}/final_sorulari_2026.pdf`,
+        storageProvider: 'database',
+        contentBase64: VALID_PDF_BASE64,
+        userId: userA.id,
+        folderId: folderCozum.id,
+      },
+    });
+
+    await prisma.file.create({
+      data: {
+        name: 'proje_mimarisi.webp',
+        originalName: 'proje_mimarisi.webp',
+        mimeType: 'image/webp',
+        size: webpBytes.length,
+        storagePath: `files/${userA.id}/proje_mimarisi.webp`,
+        storageProvider: 'database',
+        contentBase64: VALID_WEBP_BASE64,
+        userId: userA.id,
+        folderId: folderOrtak.id,
+      },
+    });
+
+    await prisma.file.create({
+      data: {
+        name: 'eski_taslak_kopya.jpg',
+        originalName: 'eski_taslak_kopya.jpg',
+        mimeType: 'image/jpeg',
+        size: jpgBytes.length,
+        storagePath: `files/${userA.id}/eski_taslak_kopya.jpg`,
+        storageProvider: 'database',
+        contentBase64: VALID_JPG_BASE64,
+        userId: userA.id,
+        isTrash: true,
+        deletedAt: new Date(),
+      },
+    });
+
+    const totalSizeA = pdfBytes.length * 2 + pngBytes.length + webpBytes.length + jpgBytes.length;
+    await prisma.user.update({
+      where: { id: userA.id },
+      data: { usedStorage: totalSizeA },
+    });
+
+    await prisma.share.create({
+      data: {
+        ownerId: userA.id,
+        targetEmail: userB.email,
+        targetUserId: userB.id,
+        role: 'EDITOR',
+        folderId: folderOrtak.id,
+      },
+    });
+  }
 
   // --- B HESABI İÇERİĞİ ---
-  const folderB = await prisma.folder.create({
-    data: {
-      name: 'Kişisel Belgelerim',
-      userId: userB.id,
-      color: 'purple',
-    },
-  });
+  const existingBFolders = await prisma.folder.count({ where: { userId: userB.id } });
+  if (existingBFolders === 0) {
+    const folderB = await prisma.folder.create({
+      data: {
+        name: 'Kişisel Belgelerim',
+        userId: userB.id,
+        color: 'purple',
+      },
+    });
 
-  const fb1 = await prisma.file.create({
-    data: {
-      name: 'b_kullanici_ozgecmis.pdf',
-      originalName: 'b_kullanici_ozgecmis.pdf',
-      mimeType: 'application/pdf',
-      size: pdfBytes.length,
-      storagePath: `files/${userB.id}/b_kullanici_ozgecmis.pdf`,
-      contentBase64: VALID_PDF_BASE64,
-      userId: userB.id,
-      folderId: folderB.id,
-    },
-  });
+    await prisma.file.create({
+      data: {
+        name: 'b_kullanici_ozgecmis.pdf',
+        originalName: 'b_kullanici_ozgecmis.pdf',
+        mimeType: 'application/pdf',
+        size: pdfBytes.length,
+        storagePath: `files/${userB.id}/b_kullanici_ozgecmis.pdf`,
+        storageProvider: 'database',
+        contentBase64: VALID_PDF_BASE64,
+        userId: userB.id,
+        folderId: folderB.id,
+      },
+    });
 
-  await prisma.user.update({
-    where: { id: userB.id },
-    data: { usedStorage: pdfBytes.length },
-  });
+    await prisma.user.update({
+      where: { id: userB.id },
+      data: { usedStorage: pdfBytes.length },
+    });
+  }
 
   console.log('✅ Demo veriler, iç içe klasörler ve paylaşımlar başarıyla oluşturuldu!');
 }
 
 main()
   .catch((e) => {
-    console.error('❌ Tohumlama hatası:', e);
-    process.exit(1);
+    console.error('⚠️ Tohumlama uyarısı:', e.message || e);
+    // Vercel build'in kırılmaması için yalnızca --strict modunda exit(1) yap
+    if (process.argv.includes('--strict')) {
+      process.exit(1);
+    }
   })
   .finally(async () => {
     await prisma.$disconnect();
